@@ -1,3 +1,5 @@
 rq_depth,fill,policy,design_area_um2,yosys_mapped_cells,openlane_synth_cell_count,setup_wns_ns,hold_wns_ns,route_violations,clock_ns,die_um,clean
 4,edf,1,368523,20051,20614,1.57,0.27,0,22,1600,1
 4,shortest,2,372156,20609,21172,1.06,0.24,0,22,1600,1
+4,edf,1,402609,20051,20614,0.78,0.24,0,22,2000,1
+4,shortest,2,404191,20609,21172,0.25,0.18,0,22,2000,1

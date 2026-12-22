@@ -12,15 +12,9 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 4
       matrix:
         include:
-          - rq_depth: 4
-            fill: edf
-            policy: 1
-          - rq_depth: 4
-            fill: shortest
-            policy: 2
           - rq_depth: 8
             fill: edf
             policy: 1
@@ -67,6 +61,30 @@ jobs:
           ciel enable --pdk-family sky130 "$PDK_VERSION"
           test -d "$HOME/.ciel/ciel/sky130/versions/$PDK_VERSION/sky130A/libs.ref/sky130_fd_sc_hd/lib"
           ciel output --pdk-family sky130
+
+      - name: Set placement density for this depth
+        env:
+          RQ_DEPTH: ${{ matrix.rq_depth }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/$PROJECT"
+          if [ "$RQ_DEPTH" = "8" ]; then
+            DENS=0.25
+          elif [ "$RQ_DEPTH" = "16" ]; then
+            DENS=0.20
+          else
+            echo "retry is only RQ_DEPTH 8 or 16, got: $RQ_DEPTH" >&2
+            exit 1
+          fi
+          CFG=results/ppa/scripts/openlane_config_rq.tcl
+          sed -i "s/PL_TARGET_DENSITY_VALUE/${DENS}/" "$CFG"
+          grep -q "set ::env(PL_TARGET_DENSITY) ${DENS}" "$CFG"
+          grep -q "set ::env(GRT_ADJUSTMENT) 0.15" "$CFG"
+          grep -q "set ::env(DIODE_PADDING) 2" "$CFG"
+          grep -q "set ::env(PL_ROUTABILITY_DRIVEN) 1" "$CFG"
+          grep -q 'DIE_AREA) "0 0 2000 2000"' "$CFG"
+          grep -q "CLOCK_PERIOD) 22" "$CFG"
+          echo "RQ_DEPTH=${RQ_DEPTH} PL_TARGET_DENSITY=${DENS}"
 
       - name: Place and route one RQ_DEPTH build
         env:
