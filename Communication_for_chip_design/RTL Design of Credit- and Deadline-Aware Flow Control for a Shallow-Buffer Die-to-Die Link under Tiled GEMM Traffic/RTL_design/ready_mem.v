@@ -1,17 +1,21 @@
 `default_nettype none
 `timescale 1ns/1ps
 
-// Four waiting slots. A GEMM record and an other-stack record that arrive
+// Waiting slots. A GEMM record and an other-stack record that arrive
 // in the same cycle take two slots. Each other-stack record takes the next
-// sequence number. flits_left on a GEMM record is 16 minus the flits of
-// that tile already sent.
+// sequence number. flits_left on a GEMM record is C_TILE minus the flits of
+// that tile already sent. N_SLOTS defaults to 4. Ports v0..v3 and r0..r3
+// stay the first four slots so the older benches keep their connections.
 module ready_mem #(
     parameter integer W_FLIT  = 256,
     parameter integer TILE_W  = 8,
     parameter integer SEQ_W   = 16,
     parameter integer DL_W    = 32,
     parameter integer N_SLOTS = 4,
-    parameter integer POLICY  = 0
+    parameter integer POLICY  = 0,
+    parameter integer C_TILE  = 16,
+    parameter integer TILE_STEP = 16,
+    parameter integer SLACK   = 40
 ) (
     input  wire                    clk,
     input  wire                    rst,
@@ -43,19 +47,27 @@ module ready_mem #(
     output wire                    v1,
     output wire                    v2,
     output wire                    v3,
-    output wire [335:0]            r0,
-    output wire [335:0]            r1,
-    output wire [335:0]            r2,
-    output wire [335:0]            r3,
-    output wire [335:0]            score_rec,
-    output wire [335:0]            record,
+    output wire [330+$clog2(C_TILE+1):0] r0,
+    output wire [330+$clog2(C_TILE+1):0] r1,
+    output wire [330+$clog2(C_TILE+1):0] r2,
+    output wire [330+$clog2(C_TILE+1):0] r3,
+    output wire [N_SLOTS-1:0]      slot_valid,
+    output wire [N_SLOTS*(331+$clog2(C_TILE+1))-1:0] slot_rec,
+    output wire [330+$clog2(C_TILE+1):0] score_rec,
+    output wire [330+$clog2(C_TILE+1):0] record,
     output wire                    gemm_accept,
     output wire                    gemm_accept2,
     output wire                    other_accept
 );
-    // {valid, is_gemm, wave_id[7:0], consumers[7:0], flits_left[4:0],
+    // {valid, is_gemm, wave_id[7:0], consumers[7:0], flits_left[LEFT_W-1:0],
     //  deadline[31:0], seq[15:0], panel_sel, tile_id[7:0], payload[255:0]}
-    localparam integer REC_W = 336;
+    // LEFT_W = ceil(log2(C_TILE+1)). C_TILE 16 keeps LEFT_W 5 and REC_W 336.
+    localparam integer LEFT_W = $clog2(C_TILE + 1);
+    localparam integer REC_W = 331 + LEFT_W;
+    localparam integer GEMM_B = REC_W - 2;
+    localparam integer LEFT_HI = 312 + LEFT_W;
+    localparam integer IDX_W = $clog2(N_SLOTS);
+    localparam integer CNT_W = $clog2(N_SLOTS + 1);
 
     reg [REC_W-1:0] slot_q [0:N_SLOTS-1];
     reg [N_SLOTS-1:0] occ;
@@ -67,18 +79,18 @@ module ready_mem #(
     reg        last_admit;
     integer si;
 
-    wire [1:0] gix = grant_idx[1:0];
-    // Constant bit selects. occ[gix] in one continuous assign stays stale
-    // when grant_valid rises and the index does not change.
-    wire slot_occ = (gix == 2'd0) ? occ[0] :
-                    (gix == 2'd1) ? occ[1] :
-                    (gix == 2'd2) ? occ[2] : occ[3];
+    wire [IDX_W-1:0] gix = grant_idx[IDX_W-1:0];
+    // Variable bit-select stays in a combinational block. A continuous
+    // occ[gix] can stay stale when grant_valid rises and the index does not.
+    reg slot_occ;
+    reg [REC_W-1:0] held;
+    always @(*) begin
+        slot_occ = occ[gix];
+        held = slot_q[gix];
+    end
     wire grant_occ = grant_valid && slot_occ;
-    wire [REC_W-1:0] held = (gix == 2'd0) ? slot_q[0] :
-                            (gix == 2'd1) ? slot_q[1] :
-                            (gix == 2'd2) ? slot_q[2] : slot_q[3];
-    wire       held_gemm = held[334];
-    wire [4:0] held_left = held[317:313];
+    wire       held_gemm = held[GEMM_B];
+    wire [LEFT_W-1:0] held_left = held[LEFT_HI:313];
 
     // Free the granted slot, then GEMM, an optional second GEMM, then other.
     // rec2_valid tied off leaves one GEMM. Two or more free slots take both
@@ -88,7 +100,7 @@ module ready_mem #(
     // A refused record stays on its input.
     wire       grant_take = consume && grant_occ;
     wire [N_SLOTS-1:0] occ_after;
-    wire [2:0] n_after;
+    reg  [CNT_W-1:0] n_after;
     wire       one_free;
     wire       contested;
     wire       other_earlier;
@@ -101,36 +113,46 @@ module ready_mem #(
     wire [7:0]  base_tile2;
     wire [31:0] tile_deadline;
     wire [31:0] wave_deadline;
-    assign occ_after[0] = occ[0] & ~(grant_take & (gix == 2'd0));
-    assign occ_after[1] = occ[1] & ~(grant_take & (gix == 2'd1));
-    assign occ_after[2] = occ[2] & ~(grant_take & (gix == 2'd2));
-    assign occ_after[3] = occ[3] & ~(grant_take & (gix == 2'd3));
-    assign n_after = {2'b0, occ_after[0]} + {2'b0, occ_after[1]}
-                   + {2'b0, occ_after[2]} + {2'b0, occ_after[3]};
-    // Teacher deadline is 16*tile+40. Wave mode stores T_wave+40, with
-    // T_wave = 16 * (tile aligned down to wave_w). The same value is
-    // what admission compares against the other-stack deadline.
-    assign tile_deadline = {20'b0, rec_tile, 4'b0} + 32'd40;
+    genvar oi;
+    generate
+        for (oi = 0; oi < N_SLOTS; oi = oi + 1) begin : g_occ
+            assign occ_after[oi] = occ[oi] & ~(grant_take & (gix == oi[IDX_W-1:0]));
+        end
+    endgenerate
+    integer ci;
+    always @(*) begin
+        n_after = {CNT_W{1'b0}};
+        for (ci = 0; ci < N_SLOTS; ci = ci + 1)
+            if (occ_after[ci])
+                n_after = n_after + {{(CNT_W-1){1'b0}}, 1'b1};
+    end
+    // Deadline is tile*C_TILE+SLACK. Wave mode stores T_wave+SLACK, with
+    // T_wave = TILE_STEP * (tile aligned down to wave_w). Default TILE_STEP
+    // equals C_TILE, so the frozen wave deadline stays C_TILE * base + SLACK.
+    // The same value is what admission compares against the other-stack deadline.
+    assign tile_deadline = ({24'b0, rec_tile} * C_TILE[31:0]) + SLACK[31:0];
     assign wave_mask = wave_w - 8'd1;
     assign base_tile = rec_tile & ~wave_mask;
     assign base_tile2 = rec2_tile & ~wave_mask;
-    assign wave_deadline = {20'b0, base_tile, 4'b0} + 32'd40;
+    assign wave_deadline = ({24'b0, base_tile} * TILE_STEP[31:0]) + SLACK[31:0];
     assign gemm_deadline = use_wave_dl ? wave_deadline : tile_deadline;
     assign gemm_deadline2 = use_wave_dl
-        ? ({20'b0, base_tile2, 4'b0} + 32'd40)
-        : ({20'b0, rec2_tile, 4'b0} + 32'd40);
-    assign one_free   = (n_after == 3'd3);
+        ? (({24'b0, base_tile2} * TILE_STEP[31:0]) + SLACK[31:0])
+        : (({24'b0, rec2_tile} * C_TILE[31:0]) + SLACK[31:0]);
+    assign one_free   = (n_after == (N_SLOTS[CNT_W-1:0] - {{(CNT_W-1){1'b0}}, 1'b1}));
     assign contested  = rec_valid && other_valid && one_free;
     assign other_earlier = other_deadline < gemm_deadline;
     assign deadline_admit = (POLICY == 1) || (POLICY == 2)
                          || (POLICY == 3) || (POLICY == 4);
     assign give_other = contested && (deadline_admit ? other_earlier : last_admit);
-    assign gemm_accept  = rec_valid && (n_after < 3'd4) && !give_other;
+    assign gemm_accept  = rec_valid && (n_after < N_SLOTS[CNT_W-1:0]) && !give_other;
     // The second GEMM flit enters only after the first, and only while a
     // slot remains. Other-stack then takes whatever is left.
-    assign gemm_accept2 = rec2_valid && gemm_accept && ((n_after + 3'd1) < 3'd4);
+    assign gemm_accept2 = rec2_valid && gemm_accept
+        && ((n_after + {{(CNT_W-1){1'b0}}, 1'b1}) < N_SLOTS[CNT_W-1:0]);
     assign other_accept = other_valid && (
-        (n_after + {2'b0, gemm_accept} + {2'b0, gemm_accept2}) < 3'd4);
+        (n_after + {{(CNT_W-1){1'b0}}, gemm_accept}
+                 + {{(CNT_W-1){1'b0}}, gemm_accept2}) < N_SLOTS[CNT_W-1:0]);
 
     // Residue 1 means fifteen flits of this tile have already left.
     assign square_finished = consume && grant_occ && held_gemm && (held_left == 5'd1);
@@ -146,28 +168,33 @@ module ready_mem #(
     assign record    = grant_occ ? held : last_q;
     assign score_rec = record;
 
-    function [1:0] first_free;
+    genvar pk;
+    generate
+        for (pk = 0; pk < N_SLOTS; pk = pk + 1) begin : g_pack
+            assign slot_valid[pk] = occ[pk];
+            assign slot_rec[pk*REC_W +: REC_W] = slot_q[pk];
+        end
+    endgenerate
+
+    function [IDX_W-1:0] first_free;
         input [N_SLOTS-1:0] m;
+        integer k;
         begin
-            if (!m[0])
-                first_free = 2'd0;
-            else if (!m[1])
-                first_free = 2'd1;
-            else if (!m[2])
-                first_free = 2'd2;
-            else
-                first_free = 2'd3;
+            first_free = {IDX_W{1'b0}};
+            for (k = N_SLOTS - 1; k >= 0; k = k - 1)
+                if (!m[k])
+                    first_free = k[IDX_W-1:0];
         end
     endfunction
 
-    // Bits [317:313] are the only field this replaces.
-    function [335:0] with_left;
-        input [335:0] rec;
+    // The flits-left field is the only part this replaces.
+    function [REC_W-1:0] with_left;
+        input [REC_W-1:0] rec;
         input [4:0]   sent;
-        reg   [4:0]   left;
+        reg   [LEFT_W-1:0] left;
         begin
-            left = 5'd16 - sent;
-            with_left = {rec[335:318], left, rec[312:0]};
+            left = C_TILE[LEFT_W-1:0] - sent;
+            with_left = {rec[REC_W-1:LEFT_HI+1], left, rec[312:0]};
         end
     endfunction
 
@@ -186,23 +213,24 @@ module ready_mem #(
         end else begin
             begin : write_both
                 reg [N_SLOTS-1:0] mask;
-                reg [1:0] gs, gs2, os;
+                reg [IDX_W-1:0] gs, gs2, os;
                 reg take_g, take_g2, take_o;
                 reg [SEQ_W-1:0] seq_g, seq_g2, seq_o;
                 reg [8:0] n_occ;
                 reg [7:0] sent_tile;
                 reg sent_gemm;
                 reg [4:0] old_sent, new_sent, stamp_sent, stamp_sent2;
-                reg [REC_W-1:0] n0, n1, n2, n3, gemm_rec, gemm_rec2;
+                reg [REC_W-1:0] nxt [0:N_SLOTS-1];
+                reg [REC_W-1:0] gemm_rec, gemm_rec2, other_rec;
                 integer fi;
 
                 mask = occ;
                 if (grant_take)
                     mask[gix] = 1'b0;
                 sent_tile = held[263:256];
-                sent_gemm = held[334];
+                sent_gemm = held[GEMM_B];
                 old_sent  = sent_cnt[sent_tile];
-                if (grant_take && sent_gemm && (old_sent != 5'd15))
+                if (grant_take && sent_gemm && (old_sent != (C_TILE[4:0] - 5'd1)))
                     new_sent = old_sent + 5'd1;
                 else if (grant_take && sent_gemm)
                     new_sent = 5'd0;
@@ -212,9 +240,9 @@ module ready_mem #(
                 take_g = gemm_accept;
                 take_g2 = gemm_accept2;
                 take_o = other_accept;
-                gs = 2'd0;
-                gs2 = 2'd0;
-                os = 2'd0;
+                gs = {IDX_W{1'b0}};
+                gs2 = {IDX_W{1'b0}};
+                os = {IDX_W{1'b0}};
                 if (take_g) begin
                     gs = first_free(mask);
                     mask[gs] = 1'b1;
@@ -237,19 +265,13 @@ module ready_mem #(
                     + (take_g ? {{(SEQ_W-1){1'b0}}, 1'b1} : {SEQ_W{1'b0}})
                     + (take_g2 ? {{(SEQ_W-1){1'b0}}, 1'b1} : {SEQ_W{1'b0}});
 
-                n0 = slot_q[0];
-                n1 = slot_q[1];
-                n2 = slot_q[2];
-                n3 = slot_q[3];
+                for (fi = 0; fi < N_SLOTS; fi = fi + 1)
+                    nxt[fi] = slot_q[fi];
                 if (consume && grant_occ && sent_gemm) begin
-                    if (mask[0] && slot_q[0][334] && (slot_q[0][263:256] == sent_tile))
-                        n0 = with_left(slot_q[0], new_sent);
-                    if (mask[1] && slot_q[1][334] && (slot_q[1][263:256] == sent_tile))
-                        n1 = with_left(slot_q[1], new_sent);
-                    if (mask[2] && slot_q[2][334] && (slot_q[2][263:256] == sent_tile))
-                        n2 = with_left(slot_q[2], new_sent);
-                    if (mask[3] && slot_q[3][334] && (slot_q[3][263:256] == sent_tile))
-                        n3 = with_left(slot_q[3], new_sent);
+                    for (fi = 0; fi < N_SLOTS; fi = fi + 1) begin
+                        if (mask[fi] && slot_q[fi][GEMM_B] && (slot_q[fi][263:256] == sent_tile))
+                            nxt[fi] = with_left(slot_q[fi], new_sent);
+                    end
                     sent_cnt[sent_tile] <= new_sent;
                     last_q <= held;
                 end
@@ -259,16 +281,11 @@ module ready_mem #(
                     else
                         stamp_sent = sent_cnt[rec_tile];
                     gemm_rec = {
-                        1'b1, 1'b1, rec_wave, rec_consumers, 5'd0,
+                        1'b1, 1'b1, rec_wave, rec_consumers, {LEFT_W{1'b0}},
                         gemm_deadline, seq_g, rec_sel, rec_tile, rec_payload
                     };
                     gemm_rec = with_left(gemm_rec, stamp_sent);
-                    case (gs)
-                        2'd0: n0 = gemm_rec;
-                        2'd1: n1 = gemm_rec;
-                        2'd2: n2 = gemm_rec;
-                        default: n3 = gemm_rec;
-                    endcase
+                    nxt[gs] = gemm_rec;
                 end
                 if (take_g2) begin
                     if (consume && grant_occ && sent_gemm && (rec2_tile == sent_tile))
@@ -276,41 +293,21 @@ module ready_mem #(
                     else
                         stamp_sent2 = sent_cnt[rec2_tile];
                     gemm_rec2 = {
-                        1'b1, 1'b1, rec2_wave, rec2_consumers, 5'd0,
+                        1'b1, 1'b1, rec2_wave, rec2_consumers, {LEFT_W{1'b0}},
                         gemm_deadline2, seq_g2, rec2_sel, rec2_tile, rec2_payload
                     };
                     gemm_rec2 = with_left(gemm_rec2, stamp_sent2);
-                    case (gs2)
-                        2'd0: n0 = gemm_rec2;
-                        2'd1: n1 = gemm_rec2;
-                        2'd2: n2 = gemm_rec2;
-                        default: n3 = gemm_rec2;
-                    endcase
+                    nxt[gs2] = gemm_rec2;
                 end
                 if (take_o) begin
-                    case (os)
-                        2'd0: n0 = {
-                            1'b1, 1'b0, 8'd0, 8'd1, 5'd1,
-                            other_deadline, seq_o, 1'b0, {TILE_W{1'b0}}, other_flit
-                        };
-                        2'd1: n1 = {
-                            1'b1, 1'b0, 8'd0, 8'd1, 5'd1,
-                            other_deadline, seq_o, 1'b0, {TILE_W{1'b0}}, other_flit
-                        };
-                        2'd2: n2 = {
-                            1'b1, 1'b0, 8'd0, 8'd1, 5'd1,
-                            other_deadline, seq_o, 1'b0, {TILE_W{1'b0}}, other_flit
-                        };
-                        default: n3 = {
-                            1'b1, 1'b0, 8'd0, 8'd1, 5'd1,
-                            other_deadline, seq_o, 1'b0, {TILE_W{1'b0}}, other_flit
-                        };
-                    endcase
+                    other_rec = {
+                        1'b1, 1'b0, 8'd0, 8'd1, {{(LEFT_W-1){1'b0}}, 1'b1},
+                        other_deadline, seq_o, 1'b0, {TILE_W{1'b0}}, other_flit
+                    };
+                    nxt[os] = other_rec;
                 end
-                slot_q[0] <= n0;
-                slot_q[1] <= n1;
-                slot_q[2] <= n2;
-                slot_q[3] <= n3;
+                for (fi = 0; fi < N_SLOTS; fi = fi + 1)
+                    slot_q[fi] <= nxt[fi];
                 occ <= mask;
                 if (take_g || take_g2 || take_o)
                     issue_q <= issue_q

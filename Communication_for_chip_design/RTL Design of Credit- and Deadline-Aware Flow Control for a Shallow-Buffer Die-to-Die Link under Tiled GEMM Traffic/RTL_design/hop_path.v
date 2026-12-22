@@ -11,6 +11,9 @@ module hop_path #(
     parameter integer W_LEN       = 1,
     parameter integer ADMIT_LIMIT = 1,
     parameter integer C_TILE      = 16,
+    parameter integer TILE_STEP   = 16,
+    parameter integer RQ_DEPTH    = 4,
+    parameter integer SLACK       = 40,
     parameter integer TRACK_TILE  = 0
 ) (
     input  wire                  clk,
@@ -46,7 +49,11 @@ module hop_path #(
     input  wire                  use_wave_dl,
     input  wire [7:0]            wave_w
 );
-    localparam integer REC_W = 336;
+    // flits_left width is ceil(log2(C_TILE+1)). C_TILE 16 keeps 5 bits,
+    // a 336-bit record, and a 48-bit score.
+    localparam integer LEFT_W = $clog2(C_TILE + 1);
+    localparam integer REC_W = 331 + LEFT_W;
+    localparam integer SCORE_W = 43 + LEFT_W;
 
     wire [7:0]  W;
     wire [7:0]  admit_limit;
@@ -57,7 +64,7 @@ module hop_path #(
     wire        send_en;
     wire        grant_valid;
     wire [7:0]  grant_idx;
-    wire [47:0] grant_score;
+    wire [SCORE_W-1:0] grant_score;
     wire [8:0]  ready_count;
     wire        rec_valid;
     wire [15:0] rec_seq;
@@ -67,7 +74,7 @@ module hop_path #(
     wire [255:0] rec_payload;
     wire [REC_W-1:0] score_rec;
     wire [REC_W-1:0] record;
-    wire [47:0] score;
+    wire [SCORE_W-1:0] score;
     wire        credit_return;
     wire        gemm_accept;
     wire        gemm_accept2;
@@ -91,11 +98,14 @@ module hop_path #(
     wire [31:0] oth_pdl;
     wire        v0, v1, v2, v3;
     wire [REC_W-1:0] r0, r1, r2, r3;
-    wire [47:0] s0, s1, s2, s3;
+    wire [RQ_DEPTH-1:0] slot_valid;
+    wire [RQ_DEPTH*REC_W-1:0] slot_rec;
+    wire [RQ_DEPTH*SCORE_W-1:0] slot_score;
 
     hop_control #(
         .N_TILES(N_TILES),
         .C_TILE(C_TILE),
+        .TILE_STEP(TILE_STEP),
         .W_LEN(W_LEN),
         .ADMIT_LIMIT(ADMIT_LIMIT)
     ) u_cu (
@@ -128,7 +138,7 @@ module hop_path #(
         .wave_id(wave_id)
     );
 
-    packer #(.TRACK_TILE(TRACK_TILE)) u_packer (
+    packer #(.TRACK_TILE(TRACK_TILE), .C_TILE(C_TILE)) u_packer (
         .clk(clk),
         .rst(rst),
         .let_square(let_square),
@@ -241,7 +251,7 @@ module hop_path #(
         .q   (oth_dl_q)
     );
 
-    ready_mem #(.POLICY(POLICY)) u_ready (
+    ready_mem #(.POLICY(POLICY), .C_TILE(C_TILE), .TILE_STEP(TILE_STEP), .SLACK(SLACK), .N_SLOTS(RQ_DEPTH)) u_ready (
         .clk(clk),
         .rst(rst),
         .rec_valid(rec_valid),
@@ -259,6 +269,8 @@ module hop_path #(
         .ready_count(ready_count),
         .v0(v0), .v1(v1), .v2(v2), .v3(v3),
         .r0(r0), .r1(r1), .r2(r2), .r3(r3),
+        .slot_valid(slot_valid),
+        .slot_rec(slot_rec),
         .score_rec(score_rec),
         .record(record),
         .gemm_accept(gemm_accept),
@@ -275,24 +287,23 @@ module hop_path #(
         .rec2_consumers(rec2_consumers)
     );
 
-    score_link #(.POLICY(POLICY)) u_score (
+    score_link #(.POLICY(POLICY), .LEFT_W(LEFT_W)) u_score (
         .record(score_rec),
         .score(score)
     );
-    score_link #(.POLICY(POLICY)) u_sc0 (.record(r0), .score(s0));
-    score_link #(.POLICY(POLICY)) u_sc1 (.record(r1), .score(s1));
-    score_link #(.POLICY(POLICY)) u_sc2 (.record(r2), .score(s2));
-    score_link #(.POLICY(POLICY)) u_sc3 (.record(r3), .score(s3));
+    genvar si;
+    generate
+        for (si = 0; si < RQ_DEPTH; si = si + 1) begin : g_score
+            score_link #(.POLICY(POLICY), .LEFT_W(LEFT_W)) u_sc (
+                .record(slot_rec[si*REC_W +: REC_W]),
+                .score(slot_score[si*SCORE_W +: SCORE_W])
+            );
+        end
+    endgenerate
 
-    scheduler_tree #(.WIDTH(48)) u_sched (
-        .v0(v0),
-        .v1(v1),
-        .v2(v2),
-        .v3(v3),
-        .s0(s0),
-        .s1(s1),
-        .s2(s2),
-        .s3(s3),
+    scheduler_tree #(.WIDTH(SCORE_W), .N_SLOTS(RQ_DEPTH)) u_sched (
+        .valid(slot_valid),
+        .score(slot_score),
         .grant_valid(grant_valid),
         .grant_idx(grant_idx),
         .grant_score(grant_score)
@@ -311,7 +322,7 @@ module hop_path #(
         .credit_return(credit_return)
     );
 
-    phy_box #(.D_PHY(D_PHY)) u_phy (
+    phy_box #(.D_PHY(D_PHY), .REC_W(REC_W)) u_phy (
         .clk(clk),
         .rst(rst),
         .pass_en(pass_en),

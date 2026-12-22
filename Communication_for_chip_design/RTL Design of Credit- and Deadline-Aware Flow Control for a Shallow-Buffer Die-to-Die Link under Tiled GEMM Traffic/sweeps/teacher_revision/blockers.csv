@@ -1,0 +1,6 @@
+item,status,reason
+RQ_DEPTH 8 and 16,not run,"ready_mem N_SLOTS defaults to 4, but ports v0-v3, grant mux, admission compare to 4, scheduler_tree, hop_path, reference model slots, and the bench probes are fixed at 4"
+N=256,not completed,hop_control started_q and tiles_q are 8 bits and compare against N_TILES[7:0]; 256 truncates to 0. RTL sent 0 GEMM flits. Reference model finishes.
+"burst offset 0, P/4, P/2, 3P/4",not run,burst birth is t>0 and t%BURST_P==0; no offset parameter
+traffic seed,not run,ORDER_SEED shuffles tile order only when GROUP_G>1; S3 uses GROUP_G=1. Burst traffic has no seed
+wave release interval,not run,hop_control release uses thresh = started_q * C_TILE; no separate interval parameter

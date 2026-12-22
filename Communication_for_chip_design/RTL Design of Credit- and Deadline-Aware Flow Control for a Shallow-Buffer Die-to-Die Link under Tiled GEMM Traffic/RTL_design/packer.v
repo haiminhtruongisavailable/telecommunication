@@ -7,7 +7,8 @@ module packer #(
     parameter integer W_FLIT = 256,
     parameter integer TILE_W = 8,
     parameter integer SEQ_W  = 16,
-    parameter integer TRACK_TILE = 0
+    parameter integer TRACK_TILE = 0,
+    parameter integer C_TILE = 16
 ) (
     input  wire                    clk,
     input  wire                    rst,
@@ -200,7 +201,7 @@ module packer #(
     // The one-tile counter below is the same edges when squares are serial.
     generate
         if (TRACK_TILE == 0) begin : g_serial
-            localparam [4:0] LAST_FLIT = 5'd15;
+            localparam [4:0] LAST_FLIT = C_TILE - 1;
             wire [4:0] flit_q;
             wire [4:0] flit_inc;
             wire [4:0] flit_hold;
@@ -241,8 +242,9 @@ module packer #(
                 .q   (flit_q)
             );
         end else begin : g_tile
+            localparam [4:0] LAST = C_TILE - 1;
             // Four slots. admit_limit in this sweep is at most 4, and a
-            // slot frees on the edge that accepts that tile's 16th flit.
+            // slot frees on the edge that accepts that tile's last flit.
             reg [3:0] sv;
             reg [7:0] st0, st1, st2, st3;
             reg [4:0] sc0, sc1, sc2, sc3;
@@ -259,22 +261,22 @@ module packer #(
                 if (sv[0] && (st0 == tile_out)) begin
                     hit = 1'b1;
                     hi = 2'd0;
-                    pack_w = (sc0 == 5'd15);
+                    pack_w = (sc0 == LAST);
                     sc_hit = sc0;
                 end else if (sv[1] && (st1 == tile_out)) begin
                     hit = 1'b1;
                     hi = 2'd1;
-                    pack_w = (sc1 == 5'd15);
+                    pack_w = (sc1 == LAST);
                     sc_hit = sc1;
                 end else if (sv[2] && (st2 == tile_out)) begin
                     hit = 1'b1;
                     hi = 2'd2;
-                    pack_w = (sc2 == 5'd15);
+                    pack_w = (sc2 == LAST);
                     sc_hit = sc2;
                 end else if (sv[3] && (st3 == tile_out)) begin
                     hit = 1'b1;
                     hi = 2'd3;
-                    pack_w = (sc3 == 5'd15);
+                    pack_w = (sc3 == LAST);
                     sc_hit = sc3;
                 end
                 // Second accept of the same tile sees the count after the first.
@@ -283,17 +285,17 @@ module packer #(
                     if (hit && pack_w)
                         pack2 = 1'b0;
                     else if (hit)
-                        pack2 = ((sc_hit + 5'd1) == 5'd15);
+                        pack2 = ((sc_hit + 5'd1) == LAST);
                     else
                         pack2 = 1'b0;
                 end else if (sv[0] && (st0 == tile2_id))
-                    pack2 = (sc0 == 5'd15);
+                    pack2 = (sc0 == LAST);
                 else if (sv[1] && (st1 == tile2_id))
-                    pack2 = (sc1 == 5'd15);
+                    pack2 = (sc1 == LAST);
                 else if (sv[2] && (st2 == tile2_id))
-                    pack2 = (sc2 == 5'd15);
+                    pack2 = (sc2 == LAST);
                 else if (sv[3] && (st3 == tile2_id))
-                    pack2 = (sc3 == 5'd15);
+                    pack2 = (sc3 == LAST);
                 else
                     pack2 = 1'b0;
             end
@@ -334,7 +336,7 @@ module packer #(
                                 end else if (svb[3] && (t3 == tile_now)) begin
                                     found = 1'b1; idx = 2'd3; cnt = c3;
                                 end
-                                if (found && (cnt == 5'd15)) begin
+                                if (found && (cnt == LAST)) begin
                                     if (idx == 2'd0) svb[0] = 1'b0;
                                     else if (idx == 2'd1) svb[1] = 1'b0;
                                     else if (idx == 2'd2) svb[2] = 1'b0;

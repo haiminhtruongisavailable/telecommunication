@@ -1,0 +1,11 @@
+sweep,variable,value,fill,tiles,burst_b,burst_p,rq_depth,gemm_flits,other_flits,edges,offered_load,misses,delta_n_shortest_vs_edf,mismatches
+step1_tiles,N_TILES,64,fcfs,64,4,128,4,1024,32,1062,0.9944,52,4,0
+step1_tiles,N_TILES,64,edf,64,4,128,4,1024,32,1058,0.9981,38,4,0
+step1_tiles,N_TILES,64,shortest,64,4,128,4,1024,32,1058,0.9981,34,4,0
+step1_tiles,N_TILES,64,most_consumers,64,4,128,4,1024,32,1058,0.9981,34,4,0
+step1_tiles,N_TILES,64,longest,64,4,128,4,1024,32,1058,0.9981,38,4,0
+step1_tiles,N_TILES,256,fcfs,256,4,128,4,4096,132,4230,0.9995,244,4,0
+step1_tiles,N_TILES,256,edf,256,4,128,4,4096,132,4230,0.9995,230,4,0
+step1_tiles,N_TILES,256,shortest,256,4,128,4,4096,132,4230,0.9995,226,4,0
+step1_tiles,N_TILES,256,most_consumers,256,4,128,4,4096,132,4230,0.9995,226,4,0
+step1_tiles,N_TILES,256,longest,256,4,128,4,4096,132,4230,0.9995,230,4,0

@@ -1,0 +1,16 @@
+sweep,variable,value,fill,tiles,burst_b,burst_p,rq_depth,gemm_flits,other_flits,edges,offered_load,misses,delta_n_shortest_vs_edf,mismatches
+step5_rq_depth,RQ_DEPTH,4,fcfs,64,4,128,4,1024,32,1062,0.9944,52,4,0
+step5_rq_depth,RQ_DEPTH,4,edf,64,4,128,4,1024,32,1058,0.9981,38,4,0
+step5_rq_depth,RQ_DEPTH,4,shortest,64,4,128,4,1024,32,1058,0.9981,34,4,0
+step5_rq_depth,RQ_DEPTH,4,most_consumers,64,4,128,4,1024,32,1058,0.9981,34,4,0
+step5_rq_depth,RQ_DEPTH,4,longest,64,4,128,4,1024,32,1058,0.9981,38,4,0
+step5_rq_depth,RQ_DEPTH,8,fcfs,64,4,128,8,1024,32,1062,0.9944,52,8,0
+step5_rq_depth,RQ_DEPTH,8,edf,64,4,128,8,1024,32,1058,0.9981,38,8,0
+step5_rq_depth,RQ_DEPTH,8,shortest,64,4,128,8,1024,32,1058,0.9981,30,8,0
+step5_rq_depth,RQ_DEPTH,8,most_consumers,64,4,128,8,1024,32,1058,0.9981,35,8,0
+step5_rq_depth,RQ_DEPTH,8,longest,64,4,128,8,1024,32,1058,0.9981,38,8,0
+step5_rq_depth,RQ_DEPTH,16,fcfs,64,4,128,16,1024,32,1062,0.9944,52,12,0
+step5_rq_depth,RQ_DEPTH,16,edf,64,4,128,16,1024,32,1058,0.9981,38,12,0
+step5_rq_depth,RQ_DEPTH,16,shortest,64,4,128,16,1024,32,1058,0.9981,26,12,0
+step5_rq_depth,RQ_DEPTH,16,most_consumers,64,4,128,16,1024,32,1058,0.9981,34,12,0
+step5_rq_depth,RQ_DEPTH,16,longest,64,4,128,16,1024,32,1058,0.9981,38,12,0

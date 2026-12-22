@@ -2,7 +2,8 @@
 `timescale 1ns/1ps
 
 // One match in the tree. The smaller valid score wins, and its slot index
-// follows it up. An invalid leaf is not a contestant.
+// follows it up. An invalid leaf is not a contestant. Equal scores keep
+// the left input, so a lower slot index wins the tie.
 module score_pair #(
     parameter integer WIDTH = 48
 ) (
@@ -29,37 +30,57 @@ module score_pair #(
     mux2 #(.WIDTH(8))     u_idx   (.sel(take_b), .on1(ib), .on0(ia), .y(iy));
 endmodule
 
-// Four waiting scores, compared in one cycle. No register holds last cycle's order.
+// Power-of-two tree of score_pair cells. N_SLOTS is 4, 8, or 16.
+// Lower slot indices sit on the left of each pair, so a tie keeps the
+// lower index. Default N_SLOTS 4 is the frozen four-leaf tree.
 module scheduler_tree #(
-    parameter integer WIDTH = 48
+    parameter integer WIDTH   = 48,
+    parameter integer N_SLOTS = 4
 ) (
-    input  wire                  v0,
-    input  wire                  v1,
-    input  wire                  v2,
-    input  wire                  v3,
-    input  wire [WIDTH-1:0]      s0,
-    input  wire [WIDTH-1:0]      s1,
-    input  wire [WIDTH-1:0]      s2,
-    input  wire [WIDTH-1:0]      s3,
-    output wire                  grant_valid,
-    output wire [7:0]            grant_idx,
-    output wire [WIDTH-1:0]      grant_score
+    input  wire [N_SLOTS-1:0]         valid,
+    input  wire [N_SLOTS*WIDTH-1:0]   score,
+    output wire                       grant_valid,
+    output wire [7:0]                 grant_idx,
+    output wire [WIDTH-1:0]           grant_score
 );
-    wire             v01, v23;
-    wire [WIDTH-1:0] s01, s23;
-    wire [7:0]       i01, i23;
-    score_pair #(.WIDTH(WIDTH)) u_left (
-        .va(v0), .vb(v1), .sa(s0), .sb(s1), .ia(8'd0), .ib(8'd1),
-        .vy(v01), .sy(s01), .iy(i01)
-    );
-    score_pair #(.WIDTH(WIDTH)) u_right (
-        .va(v2), .vb(v3), .sa(s2), .sb(s3), .ia(8'd2), .ib(8'd3),
-        .vy(v23), .sy(s23), .iy(i23)
-    );
-    score_pair #(.WIDTH(WIDTH)) u_root (
-        .va(v01), .vb(v23), .sa(s01), .sb(s23), .ia(i01), .ib(i23),
-        .vy(grant_valid), .sy(grant_score), .iy(grant_idx)
-    );
+    localparam integer LEVELS = $clog2(N_SLOTS);
+
+    wire [N_SLOTS-1:0]       lv_v [0:LEVELS];
+    wire [N_SLOTS*WIDTH-1:0] lv_s [0:LEVELS];
+    wire [N_SLOTS*8-1:0]     lv_i [0:LEVELS];
+
+    genvar leaf;
+    generate
+        for (leaf = 0; leaf < N_SLOTS; leaf = leaf + 1) begin : g_leaf
+            assign lv_v[0][leaf] = valid[leaf];
+            assign lv_s[0][leaf*WIDTH +: WIDTH] = score[leaf*WIDTH +: WIDTH];
+            assign lv_i[0][leaf*8 +: 8] = leaf[7:0];
+        end
+    endgenerate
+
+    genvar lvl;
+    genvar node;
+    generate
+        for (lvl = 0; lvl < LEVELS; lvl = lvl + 1) begin : g_lvl
+            for (node = 0; node < (N_SLOTS >> (lvl + 1)); node = node + 1) begin : g_node
+                score_pair #(.WIDTH(WIDTH)) u_pair (
+                    .va (lv_v[lvl][2*node]),
+                    .vb (lv_v[lvl][2*node+1]),
+                    .sa (lv_s[lvl][(2*node)*WIDTH +: WIDTH]),
+                    .sb (lv_s[lvl][(2*node+1)*WIDTH +: WIDTH]),
+                    .ia (lv_i[lvl][(2*node)*8 +: 8]),
+                    .ib (lv_i[lvl][(2*node+1)*8 +: 8]),
+                    .vy (lv_v[lvl+1][node]),
+                    .sy (lv_s[lvl+1][node*WIDTH +: WIDTH]),
+                    .iy (lv_i[lvl+1][node*8 +: 8])
+                );
+            end
+        end
+    endgenerate
+
+    assign grant_valid = lv_v[LEVELS][0];
+    assign grant_score = lv_s[LEVELS][WIDTH-1:0];
+    assign grant_idx   = lv_i[LEVELS][7:0];
 endmodule
 
 `default_nettype wire

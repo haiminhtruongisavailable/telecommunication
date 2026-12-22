@@ -1,0 +1,163 @@
+name: ppa-rq-depth
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pnr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - rq_depth: 4
+            fill: edf
+            policy: 1
+          - rq_depth: 4
+            fill: shortest
+            policy: 2
+          - rq_depth: 8
+            fill: edf
+            policy: 1
+          - rq_depth: 8
+            fill: shortest
+            policy: 2
+          - rq_depth: 16
+            fill: edf
+            policy: 1
+          - rq_depth: 16
+            fill: shortest
+            policy: 2
+    env:
+      IMAGE: ghcr.io/the-openroad-project/openlane:ff5509f65b17bfa4068d5336495ab1718987ff69
+      PDK_VERSION: 0fe599b2afb6708d281543108caf8310912f54af
+      PROJECT: Communication_for_chip_design/RTL Design of Credit- and Deadline-Aware Flow Control for a Shallow-Buffer Die-to-Die Link under Tiled GEMM Traffic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          set +e
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            "$AGENT_TOOLSDIRECTORY"
+          sudo apt-get clean
+          docker image prune -af
+          df -h
+
+      - name: Pull OpenLane image
+        run: docker pull "$IMAGE"
+
+      - name: Install sky130A with ciel
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user 'ciel==2.6.1'
+          export PATH="$HOME/.local/bin:$PATH"
+          ciel fetch --pdk-family sky130 "$PDK_VERSION"
+          ciel enable --pdk-family sky130 "$PDK_VERSION"
+          test -d "$HOME/.ciel/ciel/sky130/versions/$PDK_VERSION/sky130A/libs.ref/sky130_fd_sc_hd/lib"
+          ciel output --pdk-family sky130
+
+      - name: Place and route one RQ_DEPTH build
+        env:
+          POLICY: ${{ matrix.policy }}
+          RQ_DEPTH: ${{ matrix.rq_depth }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          cd "$GITHUB_WORKSPACE/$PROJECT"
+          bash results/ppa/scripts/run_openlane_rq.sh "$POLICY" "$RQ_DEPTH"
+
+      - name: Make run files readable
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$GITHUB_WORKSPACE/$PROJECT/results/ppa/openlane/p${{ matrix.policy }}_rq${{ matrix.rq_depth }}" || true
+
+      - name: Quote signoff lines
+        if: always()
+        env:
+          BUILD: p${{ matrix.policy }}_rq${{ matrix.rq_depth }}
+        run: |
+          set +e
+          D="$GITHUB_WORKSPACE/$PROJECT/results/ppa/openlane/$BUILD"
+          export D
+          echo "BUILD $BUILD fill=${{ matrix.fill }} rq_depth=${{ matrix.rq_depth }}"
+          echo "--- run.txt ---"
+          cat "$D/run.txt" 2>/dev/null
+          echo "--- metrics ---"
+          python3 - << 'PY'
+          import csv, os
+          p = os.environ["D"] + "/runs/run/reports/metrics.csv"
+          print("metrics", p)
+          if not os.path.isfile(p):
+              print("MISSING")
+              raise SystemExit(0)
+          row = list(csv.DictReader(open(p)))[-1]
+          for k in ("flow_status","total_runtime","Peak_Memory_Usage_MB","tritonRoute_violations","synth_cell_count","CLOCK_PERIOD"):
+              print("%s: %s" % (k, row.get(k, "MISSING")))
+          PY
+          echo "--- summary ---"
+          SIGN="$D/runs/run/reports/signoff"
+          mapfile -t SUMS < <(find "$SIGN" -maxdepth 1 -name '*-rcx_sta.summary.rpt' | sort)
+          mapfile -t POWS < <(find "$SIGN" -maxdepth 1 -name '*-rcx_sta.power.rpt' | sort)
+          mapfile -t RPTS < <(find "$SIGN" -maxdepth 1 -name '*-rcx_sta.max.rpt' | sort)
+          if [ "${#SUMS[@]}" -ne 1 ] || [ "${#POWS[@]}" -ne 1 ] || [ "${#RPTS[@]}" -ne 1 ]; then
+            echo "MISSING signoff report summaries=${#SUMS[@]} powers=${#POWS[@]} max=${#RPTS[@]}"
+            exit 2
+          fi
+          cat "${SUMS[0]}"
+          echo "--- power total ---"
+          grep -n '^Total' "${POWS[0]}"
+          echo "--- design area ---"
+          grep 'Design area' "$D/area_design.log"
+          echo "--- worst setup path ---"
+          RPT="${RPTS[0]}"
+          echo "report $RPT"
+          grep -m1 '^Startpoint:' "$RPT"
+          grep -m1 '^Endpoint:' "$RPT"
+          grep -m1 'data arrival time' "$RPT"
+          grep -m1 'data required time' "$RPT"
+          grep -m1 'slack (' "$RPT"
+
+      - name: Stage artifact
+        if: always()
+        env:
+          BUILD: p${{ matrix.policy }}_rq${{ matrix.rq_depth }}
+        run: |
+          set +e
+          SRC="$GITHUB_WORKSPACE/$PROJECT/results/ppa/openlane/$BUILD"
+          DST="$RUNNER_TEMP/ppa-artifact"
+          mkdir -p "$DST/reports" "$DST/logs" "$DST/final-def"
+          cp -a "$SRC/config.tcl" "$DST/config.tcl"
+          cp -a "$SRC/run.txt" "$DST/run.txt"
+          cp -a "$SRC/area_design.log" "$DST/area_design.log"
+          cp -a "$SRC/flow.console" "$DST/flow.console"
+          if [ -d "$SRC/runs/run/reports" ]; then
+            cp -a "$SRC/runs/run/reports/." "$DST/reports/"
+          fi
+          if [ -d "$SRC/runs/run/logs" ]; then
+            cp -a "$SRC/runs/run/logs/." "$DST/logs/"
+          fi
+          if [ -d "$SRC/runs/run/results/final/def" ]; then
+            cp -a "$SRC/runs/run/results/final/def/." "$DST/final-def/"
+          fi
+          find "$DST" -maxdepth 2 -type d -print
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ppa-${{ matrix.fill }}-rq${{ matrix.rq_depth }}
+          path: ${{ runner.temp }}/ppa-artifact
+          if-no-files-found: warn
+          retention-days: 14

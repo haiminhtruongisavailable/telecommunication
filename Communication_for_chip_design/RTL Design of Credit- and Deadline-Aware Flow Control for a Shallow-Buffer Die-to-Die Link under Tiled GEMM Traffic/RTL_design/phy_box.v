@@ -42,8 +42,8 @@ module phy_box #(
         end
     endgenerate
 
-    assign out_valid     = stage_q[D_PHY-1][335];
-    assign out_is_gemm   = stage_q[D_PHY-1][334];
+    assign out_valid     = stage_q[D_PHY-1][REC_W-1];
+    assign out_is_gemm   = stage_q[D_PHY-1][REC_W-2];
     assign out_tile      = stage_q[D_PHY-1][263:256];
     assign out_panel_sel = stage_q[D_PHY-1][264];
     assign out_flit      = stage_q[D_PHY-1][255:0];

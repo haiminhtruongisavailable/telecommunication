@@ -1,0 +1,6 @@
+sweep,variable,value,fill,tiles,burst_b,burst_p,rq_depth,gemm_flits,other_flits,edges,offered_load,misses,delta_n_shortest_vs_edf,mismatches
+base,S3,base,fcfs,64,4,128,4,1024,32,1062,0.9944,52,4,0
+base,S3,base,edf,64,4,128,4,1024,32,1058,0.9981,38,4,0
+base,S3,base,shortest,64,4,128,4,1024,32,1058,0.9981,34,4,0
+base,S3,base,most_consumers,64,4,128,4,1024,32,1058,0.9981,34,4,0
+base,S3,base,longest,64,4,128,4,1024,32,1058,0.9981,38,4,0

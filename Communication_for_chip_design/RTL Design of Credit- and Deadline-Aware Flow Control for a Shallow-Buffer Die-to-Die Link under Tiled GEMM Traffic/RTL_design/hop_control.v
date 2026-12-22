@@ -10,6 +10,7 @@ module hop_control #(
     parameter integer CW          = 8,
     parameter integer N_TILES     = 1,
     parameter integer C_TILE      = 16,
+    parameter integer TILE_STEP   = 16,
     parameter integer W_LEN       = 1,
     parameter integer ADMIT_LIMIT = 1,
     parameter integer TIME_W      = 16
@@ -30,10 +31,10 @@ module hop_control #(
 );
     wire [TIME_W-1:0] t_q;
     wire [TIME_W-1:0] t_d;
-    wire [7:0]        tiles_q;
-    wire [7:0]        tiles_d;
-    wire [7:0]        started_q;
-    wire [7:0]        started_d;
+    wire [9:0]        tiles_q;
+    wire [9:0]        tiles_d;
+    wire [9:0]        started_q;
+    wire [9:0]        started_d;
     wire              admits_done;
     wire              more;
     wire [TIME_W-1:0] t_plus;
@@ -53,37 +54,38 @@ module hop_control #(
         .q   (t_q)
     );
 
-    addsub_incdec #(.WIDTH(8)) u_tiles (
+    addsub_incdec #(.WIDTH(10)) u_tiles (
         .a   (tiles_q),
         .inc (square_finished),
         .dec (1'b0),
         .y   (tiles_d)
     );
-    dreg #(.WIDTH(8)) u_tiles_r (
+    dreg #(.WIDTH(10)) u_tiles_r (
         .clk (clk),
         .rst (rst),
         .d   (tiles_d),
         .q   (tiles_q)
     );
 
-    addsub_incdec #(.WIDTH(8)) u_started (
+    addsub_incdec #(.WIDTH(10)) u_started (
         .a   (started_q),
         .inc (admit_now),
         .dec (1'b0),
         .y   (started_d)
     );
-    dreg #(.WIDTH(8)) u_started_r (
+    dreg #(.WIDTH(10)) u_started_r (
         .clk (clk),
         .rst (rst),
         .d   (started_d),
         .q   (started_q)
     );
 
-    // T_k = k * C_TILE with C_TILE = 16. Release from T_k - C_TILE.
+    // Release spacing is TILE_STEP. Default TILE_STEP equals C_TILE, so
+    // T_k = k * C_TILE and release starts at T_k - C_TILE.
     // started_q is how many squares have been admitted, which is the index
-    // of the square release_en is considering.
-    assign t_plus = t_q + C_TILE[TIME_W-1:0];
-    assign thresh = {{(TIME_W-12){1'b0}}, started_q, 4'b0};
+    // of the square release_en is considering. Deadlines stay on C_TILE.
+    assign t_plus = t_q + TILE_STEP[TIME_W-1:0];
+    assign thresh = {{(TIME_W-10){1'b0}}, started_q} * TILE_STEP[TIME_W-1:0];
     cmp_lt #(.WIDTH(TIME_W)) u_early (
         .a (t_plus),
         .b (thresh),
@@ -93,9 +95,9 @@ module hop_control #(
         .a (too_early),
         .y (time_ok)
     );
-    cmp_eq #(.WIDTH(8)) u_admits_done (
+    cmp_eq #(.WIDTH(10)) u_admits_done (
         .a (started_q),
-        .b (N_TILES[7:0]),
+        .b (N_TILES[9:0]),
         .y (admits_done)
     );
     not1 u_more (
@@ -107,9 +109,9 @@ module hop_control #(
         .b (more),
         .y (release_en)
     );
-    cmp_eq #(.WIDTH(8)) u_done (
+    cmp_eq #(.WIDTH(10)) u_done (
         .a (tiles_q),
-        .b (N_TILES[7:0]),
+        .b (N_TILES[9:0]),
         .y (done)
     );
 
