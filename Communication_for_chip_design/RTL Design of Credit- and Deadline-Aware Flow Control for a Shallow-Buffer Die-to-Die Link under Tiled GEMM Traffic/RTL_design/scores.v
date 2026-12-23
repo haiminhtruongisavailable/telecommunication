@@ -70,8 +70,8 @@ module score_firing #(
     assign score = {deadline, flits_left, seq[10:0]};
 endmodule
 
-// 3. Deadline, then panel A before panel B, then more consumers,
-//    then fewest flits left. The low two sequence bits break a full tie.
+// 3. Deadline, then more consumers, then fewest flits left.
+//    The low two sequence bits break a full tie.
 module score_shared #(
     parameter integer LEFT_W = 5
 ) (
@@ -84,7 +84,7 @@ module score_shared #(
     wire [LEFT_W-1:0] flits_left;
     wire [7:0]  consumers;
     record_fields #(.LEFT_W(LEFT_W)) u_fields (record, seq, deadline, panel_sel, flits_left, consumers);
-    assign score = {deadline, panel_sel, ~consumers, flits_left, seq[1:0]};
+    assign score = {deadline, ~consumers, 1'b0, flits_left, seq[1:0]};
 endmodule
 
 // 4. Deadline, then most flits still left, then packing order.
